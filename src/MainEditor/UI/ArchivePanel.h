@@ -39,6 +39,7 @@ public:
 	bool importFiles();
 	bool importDir();
 	bool convertArchiveTo() const;
+	bool exportCodeStructures() const;
 	bool cleanupArchive() const;
 
 	// Entry manipulation actions

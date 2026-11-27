@@ -76,6 +76,12 @@
 #include "Graphics/N64GfxEntry.h"
 #include "Utility/SFileDialog.h"
 #include "Utility/StringUtils.h"
+#include <wx/dirdlg.h>
+#include <wx/filename.h>
+#include <array>
+#include <fstream>
+#include <map>
+#include <set>
 
 using namespace slade;
 
@@ -686,6 +692,8 @@ void ArchivePanel::addMenus() const
 		SAction::fromId("arch_importdir")->addToMenu(menu_archive);
 		menu_archive->AppendSeparator();
 		SAction::fromId("arch_texeditor")->addToMenu(menu_archive);
+		menu_archive->AppendSeparator();
+		SAction::fromId("arch_export_code_structures")->addToMenu(menu_archive);
 		auto menu_clean = createMaintenanceMenu();
 
 		auto maintenance_item = new wxMenuItem(menu_archive, wxID_ANY, "&Maintenance");
@@ -1032,6 +1040,181 @@ bool ArchivePanel::importDir()
 // -----------------------------------------------------------------------------
 // Not implemented
 // -----------------------------------------------------------------------------
+bool ArchivePanel::exportCodeStructures() const
+{
+	auto archive = archive_.lock();
+	if (!archive)
+		return false;
+
+	wxDirDialog dialog(const_cast<ArchivePanel*>(this), "Select folder for Doom 64 code structures", wxEmptyString, wxDD_DEFAULT_STYLE | wxDD_NEW_DIR_BUTTON);
+	if (dialog.ShowModal() != wxID_OK)
+		return false;
+
+	// Doom 64 RE's sprnames[] order. This is deliberately kept in engine order,
+	// rather than alphabetically or in WAD lump order, because sprites[] and
+	// spriteframes[] are indexed through the engine's sprite enumeration.
+	static const char* engine_sprite_order[] = {
+		"SPOT", "PLAY", "SARG", "FATT", "POSS", "TROO", "HEAD", "BOSS",
+		"SKUL", "BSPI", "CYBR", "PAIN", "RECT", "MISL", "PLSS", "BFS1",
+		"LASS", "BAL1", "BAL3", "BAL2", "BAL7", "BAL8", "APLS", "MANF",
+		"TRCR", "DART", "FIRE", "RBAL", "PUF2", "PUF3", "PUFF", "BLUD",
+		"A027", "TFOG", "BFE2", "ARM1", "ARM2", "BON1", "BON2", "BKEY",
+		"RKEY", "YKEY", "YSKU", "RSKU", "BSKU", "ART1", "ART2", "ART3",
+		"STIM", "MEDI", "SOUL", "PINV", "PSTR", "PINS", "SUIT", "PMAP",
+		"PVIS", "MEGA", "CLIP", "AMMO", "RCKT", "BROK", "CELL", "CELP",
+		"SHEL", "SBOX", "BPAK", "BFUG", "CSAW", "MGUN", "LAUN", "PLSM",
+		"SHOT", "SGN2", "LSRG", "CAND", "BAR1", "LMP1", "LMP2", "A031",
+		"A030", "A032", "A033", "A034", "BFLM", "RFLM", "YFLM", "A006",
+		"A021", "A003", "A020", "A014", "A016", "A008", "A007", "A015",
+		"A001", "A012", "A010", "A018", "A017", "A026", "A022", "A028",
+		"A029", "A035", "A036", "TRE3", "TRE2", "TRE1", "A013", "A019",
+		"A004", "A005", "A023", "SAWG", "PUNG", "PISG", "SHT1", "SHT2",
+		"CHGG", "ROCK", "PLAS", "BFGG", "LASR"
+	};
+
+	struct Frame
+	{
+		bool rotate = false;
+		std::array<int, 8> lump{};
+		std::array<int, 8> flip{};
+		std::array<bool, 8> set{};
+		Frame() { lump.fill(-1); flip.fill(0); }
+	};
+	using Frames = std::map<char, Frame>;
+	std::map<string, Frames> sprite_frames;
+	std::vector<string> discovered_order;
+	std::set<string> discovered;
+	std::vector<string> palette_names;
+	int sprite_start = -1;
+	int sprite_end = -1;
+
+	for (unsigned i = 0; i < archive->numEntries(); ++i)
+	{
+		auto entry = archive->entryAt(i);
+		if (!entry) continue;
+		const auto name = strutil::upper(entry->name());
+		if (name == "S_START" || name == "SS_START") { if (sprite_start < 0) sprite_start = static_cast<int>(i); continue; }
+		if (name == "S_END" || name == "SS_END") { if (sprite_start >= 0) { sprite_end = static_cast<int>(i); break; } }
+	}
+	if (sprite_start < 0 || sprite_end <= sprite_start)
+	{
+		wxMessageBox("This archive does not contain a recognizable S_START/S_END sprite namespace.", "Export Code Structures", wxOK | wxICON_WARNING, const_cast<ArchivePanel*>(this));
+		return false;
+	}
+
+	for (int i = sprite_start + 1; i < sprite_end; ++i)
+	{
+		auto entry = archive->entryAt(static_cast<unsigned>(i));
+		if (!entry) continue;
+		const string name = strutil::upper(entry->name());
+		if (name.size() >= 7 && name.rfind("PAL", 0) == 0)
+			palette_names.push_back(name);
+		// Doom 64 RE sprite lump names: four-character sprite name, frame
+		// letter, then either rotation 0 (unrotated), a single rotation, or
+		// a mirrored rotation pair such as A2A8.
+		if (name.size() < 6 || name.size() > 8) continue;
+		const string sprite = name.substr(0, 4);
+		const char frame_letter = name[4];
+		if (!((frame_letter >= 'A' && frame_letter <= 'Z') || (frame_letter >= '0' && frame_letter <= '9'))) continue;
+		if (name[5] < '0' || name[5] > '8') continue;
+		if (!discovered.count(sprite)) { discovered.insert(sprite); discovered_order.push_back(sprite); }
+		auto& frame = sprite_frames[sprite][frame_letter];
+		const int rotation = name[5] - '0';
+		if (rotation == 0)
+		{
+			frame.rotate = false;
+			for (int r = 0; r < 8; ++r) { frame.lump[r] = i; frame.flip[r] = 0; frame.set[r] = true; }
+		}
+		else
+		{
+			frame.rotate = true;
+			frame.lump[rotation - 1] = i;
+			frame.flip[rotation - 1] = 0;
+			frame.set[rotation - 1] = true;
+			if (name.size() == 8 && name[6] == frame_letter && name[7] >= '1' && name[7] <= '8')
+			{
+				const int mirror_rotation = name[7] - '0';
+				frame.lump[mirror_rotation - 1] = i;
+				frame.flip[mirror_rotation - 1] = 1;
+				frame.set[mirror_rotation - 1] = true;
+			}
+		}
+	}
+
+	// Order known sprites exactly as Doom 64 RE's sprnames[]; append additional
+	// WAD-only sprite prefixes in their first-seen order so they are not lost.
+	std::vector<string> ordered_sprites;
+	for (const auto* name : engine_sprite_order)
+		ordered_sprites.emplace_back(name);
+	for (const auto& name : discovered_order)
+		if (std::find(ordered_sprites.begin(), ordered_sprites.end(), name) == ordered_sprites.end()) ordered_sprites.push_back(name);
+
+	// Match sprgen's mirrored-view convention: missing views 6,7,8 mirror
+	// views 4,3,2 respectively. Keep genuinely absent source views as -1 so
+	// the generated text exposes incomplete rotation sets rather than hiding them.
+	for (auto& sprite : sprite_frames)
+		for (auto& item : sprite.second)
+		{
+			auto& f = item.second;
+			if (!f.rotate) continue;
+			for (int r = 5; r < 8; ++r)
+				if (!f.set[r] && f.set[8 - r]) { f.lump[r] = f.lump[8 - r]; f.flip[r] = 1; f.set[r] = true; }
+		}
+
+	std::ofstream frames_file(wxFileName(dialog.GetPath(), "spriteframes.txt").GetFullPath().ToStdString());
+	std::ofstream sprites_file(wxFileName(dialog.GetPath(), "sprites.txt").GetFullPath().ToStdString());
+	std::ofstream names_file(wxFileName(dialog.GetPath(), "sprnames.txt").GetFullPath().ToStdString());
+	std::ofstream palettes_file(wxFileName(dialog.GetPath(), "palettegroups.txt").GetFullPath().ToStdString());
+	std::ofstream enum_file(wxFileName(dialog.GetPath(), "spritenum.txt").GetFullPath().ToStdString());
+	if (!frames_file || !sprites_file || !names_file || !palettes_file || !enum_file)
+	{
+		wxMessageBox("Could not create one or more output files in the selected folder.", "Export Code Structures", wxOK | wxICON_ERROR, const_cast<ArchivePanel*>(this));
+		return false;
+	}
+
+	frames_file << "/* Doom 64 RE spriteframe_t data generated from WAD lump names. */\n";
+	frames_file << "spriteframe_t spriteframes[] = {\n";
+	sprites_file << "/* Doom 64 RE spritedef_t data generated from WAD lump names. */\n";
+	sprites_file << "spritedef_t sprites[] = {\n";
+	names_file << "/* Sprite names in the same order as sprites[]; existing RE order preserved. */\n";
+	names_file << "char *sprnames[] = {\n";
+	enum_file << "/* Sprite identifiers in Doom 64 RE order, with WAD-only additions appended. */\n";
+	enum_file << "typedef enum {\n";
+	int frame_index = 0;
+	for (const auto& sprite : ordered_sprites)
+	{
+		auto& frames = sprite_frames[sprite];
+		const int first = frame_index;
+		for (const auto& item : frames)
+		{
+			const auto& f = item.second;
+			frames_file << "{" << (f.rotate ? 1 : 0) << ", {";
+			for (int r = 0; r < 8; ++r) { if (r) frames_file << ","; frames_file << f.lump[r]; }
+			frames_file << "}, {";
+			for (int r = 0; r < 8; ++r) { if (r) frames_file << ","; frames_file << f.flip[r]; }
+			frames_file << "}}, /* " << sprite << item.first << " */\n";
+			++frame_index;
+		}
+		sprites_file << "{&spriteframes[" << first << "], " << (frame_index - first) << "}, /* " << sprite << " */\n";
+		names_file << "\"" << sprite << "\",\n";
+		enum_file << "SPR_" << sprite << ",\n";
+	}
+	frames_file << "};\n";
+	sprites_file << "};\n";
+	names_file << "};\n";
+	enum_file << "NUMSPRITES\n} spritenum_t;\n";
+	palettes_file << "/* Palette lumps discovered in the sprite namespace. WAD lump indices are absolute. */\n";
+	for (const auto& name : palette_names)
+	{
+		for (unsigned i = 0; i < archive->numEntries(); ++i)
+			if (auto entry = archive->entryAt(i); entry && strutil::upper(entry->name()) == name)
+				palettes_file << i << "\	" << name << "\n";
+	}
+
+	wxMessageBox(wxString::Format("Exported %zu sprite definitions and %d animation frames.", ordered_sprites.size(), frame_index), "Export Code Structures", wxOK | wxICON_INFORMATION, const_cast<ArchivePanel*>(this));
+	return true;
+}
+
 bool ArchivePanel::convertArchiveTo() const
 {
 	wxMessageBox("Not Implemented");
@@ -3242,6 +3425,10 @@ bool ArchivePanel::handleAction(string_view id)
 	// Archive->Texture Editor
 	else if (id == "arch_texeditor")
 		maineditor::openTextureEditor(archive.get());
+
+	// Archive->Export Code Structures
+	else if (id == "arch_export_code_structures")
+		exportCodeStructures();
 
 
 	// Archive->Convert To...
