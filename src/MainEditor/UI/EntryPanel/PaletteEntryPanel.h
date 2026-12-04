@@ -65,6 +65,7 @@ private:
 	PaletteCanvas*              pal_canvas_ = nullptr;
 	vector<unique_ptr<Palette>> palettes_;
 	uint32_t                    cur_palette_ = 1;
+	bool                        doom64_palette_ = false;
 	wxStaticText*               text_curpal_ = nullptr;
 
 	// A helper for generatePalettes() which has no reason to be called outside

@@ -36,6 +36,7 @@
 #include "Archive/Archive.h"
 #include "General/UI.h"
 #include "Graphics/Palette/PaletteManager.h"
+#include "Graphics/N64Gfx.h"
 #include "Graphics/SImage/SIFormat.h"
 #include "MainEditor/MainEditor.h"
 #include "MainEditor/UI/MainWindow.h"
@@ -653,24 +654,40 @@ bool PaletteEntryPanel::loadEntry(ArchiveEntry* entry)
 {
 	// Clear any existing palettes
 	palettes_.clear();
+	doom64_palette_ = false;
 
-	// Determine how many palettes are in the entry
-	const int n_palettes = entry->size() / 768;
-
-	// Load each palette
-	entry->seek(0, SEEK_SET);
-	uint8_t pal_data[768];
-	for (int a = 0; a < n_palettes; a++)
+	// Doom 64 external palettes are an 8-byte header followed by 256
+	// big-endian RGBA5551 colours (520 bytes total).
+	if (entry->size() == 520)
 	{
-		// Read palette data
-		entry->read(&pal_data, 768);
+		uint8_t data[520];
+		entry->seek(0, SEEK_SET);
+		if (entry->read(data, sizeof(data))
+			&& n64gfx::detect(data, sizeof(data)) == n64gfx::Kind::Palette)
+		{
+			auto pal = std::make_unique<Palette>(256);
+			uint8_t rgba[256][4];
+			n64gfx::detail::readPalette(data + 8, 256, rgba);
+			for (int i = 0; i < 256; ++i)
+				pal->setColour(i, ColRGBA(rgba[i][0], rgba[i][1], rgba[i][2], rgba[i][3]));
+			palettes_.push_back(std::move(pal));
+			doom64_palette_ = true;
+		}
+	}
 
-		// Create palette
-		auto pal = std::make_unique<Palette>();
-		pal->loadMem(pal_data, 768);
-
-		// Add palette
-		palettes_.push_back(std::move(pal));
+	// Ordinary palettes (PLAYPAL etc.) are stored as 256 RGB triples.
+	if (palettes_.empty())
+	{
+		const int n_palettes = entry->size() / 768;
+		entry->seek(0, SEEK_SET);
+		uint8_t pal_data[768];
+		for (int a = 0; a < n_palettes; a++)
+		{
+			entry->read(&pal_data, 768);
+			auto pal = std::make_unique<Palette>();
+			pal->loadMem(pal_data, 768);
+			palettes_.push_back(std::move(pal));
+		}
 	}
 
 	// Show first palette
@@ -690,11 +707,32 @@ bool PaletteEntryPanel::writeEntry(ArchiveEntry& entry)
 	MemChunk full;
 	MemChunk mc;
 
-	// Write each palette as raw data
-	for (auto& palette : palettes_)
+	// Doom 64 external palette: 8-byte header + 256 RGBA5551 entries.
+	if (doom64_palette_ && !palettes_.empty())
 	{
-		palette->saveMem(mc);
-		full.write(mc.data(), 768);
+		const uint8_t header[8] = { 0, 0, 1, 0, 0, 0, 0, 0 };
+		full.write(header, sizeof(header));
+		for (int i = 0; i < 256; ++i)
+		{
+			const auto c = palettes_[0]->colour(i);
+			const unsigned r = (unsigned(c.r) * 31 + 127) / 255;
+			const unsigned g = (unsigned(c.g) * 31 + 127) / 255;
+			const unsigned b = (unsigned(c.b) * 31 + 127) / 255;
+			const unsigned a = c.a >= 128 ? 1 : 0;
+			const unsigned v = (r << 11) | (g << 6) | (b << 1) | a;
+			const uint8_t bytes[2] = { uint8_t(v >> 8), uint8_t(v & 0xFF) };
+			full.write(bytes, 2);
+		}
+	}
+	else
+	{
+		// Write each ordinary palette as raw RGB data.
+		for (auto& palette : palettes_)
+		{
+			palette->saveMem(mc);
+			full.write(mc.data(), 768);
+			mc.clear();
+		}
 	}
 	entry.importMemChunk(full);
 
@@ -1225,6 +1263,18 @@ bool PaletteEntryPanel::handleEntryPanelAction(string_view id)
 	if (!strutil::startsWith(id, "ppal_"))
 		return false;
 
+	// Convert an ordinary 256-colour palette entry to the Doom 64 external
+	// palette format. The entry remains editable in this palette panel.
+	if (id == "ppal_convert_n64")
+	{
+		if (palettes_.empty())
+			return true;
+		doom64_palette_ = true;
+		palettes_.resize(1);
+		setModified();
+		return true;
+	}
+
 	// Add to custom palettes
 	if (id == "ppal_addcustom")
 	{
@@ -1358,6 +1408,8 @@ bool PaletteEntryPanel::fillCustomMenu(wxMenu* custom)
 	SAction::fromId("ppal_addcustom")->addToMenu(custom);
 	SAction::fromId("ppal_exportas")->addToMenu(custom);
 	SAction::fromId("ppal_importfrom")->addToMenu(custom);
+	custom->AppendSeparator();
+	SAction::fromId("ppal_convert_n64")->addToMenu(custom);
 	custom->AppendSeparator();
 	SAction::fromId("ppal_colourise")->addToMenu(custom);
 	SAction::fromId("ppal_tint")->addToMenu(custom);
