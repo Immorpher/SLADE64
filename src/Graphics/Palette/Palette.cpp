@@ -542,6 +542,7 @@ void Palette::copyPalette(const Palette* copy)
 		setColour(a, copy->colour(a));
 
 	index_trans_ = copy->transIndex();
+	doom64_alpha_ = copy->hasDoom64Alpha();
 }
 
 // -----------------------------------------------------------------------------

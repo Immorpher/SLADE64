@@ -629,6 +629,18 @@ PaletteEntryPanel::PaletteEntryPanel(wxWindow* parent) : EntryPanel(parent, "pal
 	actions = "ppal_addcustom;ppal_exportas;ppal_importfrom;ppal_test;ppal_generate";
 	toolbar_->addActionGroup("Palette Operations", wxSplit(actions, ';'));
 
+	// Alpha bit of the selected Doom 64 palette colour
+	auto alpha_group = new SToolBarGroup(toolbar_, "Alpha", true);
+	alpha_transparent_ = new wxRadioButton(alpha_group, wxID_ANY, "Transparent (0)", wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
+	alpha_opaque_ = new wxRadioButton(alpha_group, wxID_ANY, "Opaque (1)");
+	alpha_group->addCustomControl(alpha_transparent_);
+	alpha_group->addCustomControl(alpha_opaque_);
+	toolbar_->addGroup(alpha_group);
+	alpha_transparent_->Enable(false);
+	alpha_opaque_->Enable(false);
+	alpha_transparent_->Bind(wxEVT_RADIOBUTTON, [this](wxCommandEvent&) { changeAlpha(0); });
+	alpha_opaque_->Bind(wxEVT_RADIOBUTTON, [this](wxCommandEvent&) { changeAlpha(255); });
+
 	// --- Left toolbar ---
 
 	// Colour Operations
@@ -778,6 +790,7 @@ bool PaletteEntryPanel::showPalette(uint32_t index)
 	// Refresh
 	Layout();
 	pal_canvas_->Refresh();
+	updateAlphaControls();
 	// The color values of the selected index have probably changed.
 	updateStatus();
 
@@ -1444,6 +1457,30 @@ bool PaletteEntryPanel::fillCustomMenu(wxMenu* custom)
 // Called when a mouse event happens within the palette canvas (eg. button
 // clicked, pointer moved, etc)
 // -----------------------------------------------------------------------------
+void PaletteEntryPanel::updateAlphaControls()
+{
+	const int sel = pal_canvas_->selectionStart();
+	const bool valid = doom64_palette_ && cur_palette_ < palettes_.size() && sel >= 0 && sel < 256;
+	alpha_transparent_->Enable(valid);
+	alpha_opaque_->Enable(valid);
+	if (valid)
+	{
+		const bool opaque = palettes_[cur_palette_]->colour(sel).a >= 128;
+		alpha_transparent_->SetValue(!opaque);
+		alpha_opaque_->SetValue(opaque);
+	}
+}
+
+void PaletteEntryPanel::changeAlpha(uint8_t alpha)
+{
+	const int sel = pal_canvas_->selectionStart();
+	if (!doom64_palette_ || cur_palette_ >= palettes_.size() || sel < 0 || sel >= 256)
+		return;
+	palettes_[cur_palette_]->setColourA(sel, alpha);
+	setModified();
+	showPalette(cur_palette_);
+}
+
 void PaletteEntryPanel::onPalCanvasMouseEvent(wxMouseEvent& e)
 {
 	// Update colour info label with selected colour (if any)
@@ -1453,6 +1490,7 @@ void PaletteEntryPanel::onPalCanvasMouseEvent(wxMouseEvent& e)
 		pal_canvas_->onMouseLeftDown(e);
 
 		// Update status bar
+		updateAlphaControls();
 		updateStatus();
 	}
 	else if (e.RightDown())
@@ -1469,6 +1507,7 @@ void PaletteEntryPanel::onPalCanvasMouseEvent(wxMouseEvent& e)
 		// Pretend there was a left click to get the selected colour.
 		pal_canvas_->onMouseLeftDown(e);
 		int sel = pal_canvas_->selectionStart();
+		updateAlphaControls();
 
 		// There actually was a colour selected
 		if (sel > -1)

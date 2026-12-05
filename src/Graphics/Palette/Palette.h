@@ -35,6 +35,8 @@ public:
 	const vector<ColRGBA>& colours() const { return colours_; }
 	ColRGBA                colour(uint8_t index) const { return colours_[index]; }
 	short                  transIndex() const { return index_trans_; }
+	bool hasDoom64Alpha() const { return doom64_alpha_; }
+	void setDoom64Alpha(bool value) { doom64_alpha_ = value; }
 
 	bool loadMem(MemChunk& mc);
 	bool loadMem(const uint8_t* data, uint32_t size);
@@ -73,6 +75,7 @@ private:
 	vector<ColHSL>  colours_hsl_;
 	vector<ColLAB>  colours_lab_;
 	short           index_trans_;
+	bool doom64_alpha_ = false;
 
 	double colourDiff(const ColRGBA& rgb, const ColHSL& hsl, const ColLAB& lab, int index, ColourMatch match);
 };

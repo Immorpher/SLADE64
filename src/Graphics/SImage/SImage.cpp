@@ -110,7 +110,9 @@ bool SImage::putRGBAData(MemChunk& mc, Palette* pal) const
 			ColRGBA col = palette.colour(data_[a]);
 
 			// Set alpha
-			if (mask_.data())
+			if (!has_palette_ && pal && pal->hasDoom64Alpha() && format_ && format_->id() == "n64_sprite")
+				col.a = palette.colour(data_[a]).a;
+			else if (mask_.data())
 				col.a = mask_[a];
 			else
 				col.a = 255;
@@ -289,7 +291,9 @@ ColRGBA SImage::pixelAt(unsigned x, unsigned y, Palette* pal)
 			pal = &palette_;
 
 		col.set(pal->colour(data_[index]));
-		if (mask_.hasData())
+		if (!has_palette_ && pal && pal->hasDoom64Alpha() && format_ && format_->id() == "n64_sprite")
+			col.a = pal->colour(data_[index]).a;
+		else if (mask_.hasData())
 			col.a = mask_[index];
 	}
 	else if (type_ == Type::AlphaMap)

@@ -355,7 +355,7 @@ inline bool decode(const uint8_t* d, size_t size, Kind kind, Image& out, int pal
 	if (out.has_palette && kind != Kind::GfxNoPal && kind != Kind::Cloud && kind != Kind::Palette)
 		for (size_t i = 0; i < w * h; i++)
 			out.alpha[i] = out.palette[out.index[i]][3];
-	if (out.has_palette)
+	if (out.has_palette && kind != Kind::Palette)
 		for (auto& c : out.palette)
 			c[3] = 255; // alpha is carried by the mask instead
 

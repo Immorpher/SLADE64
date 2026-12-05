@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EntryPanel.h"
+#include <wx/radiobut.h>
 #include "Graphics/Palette/Palette.h"
 
 /* TODO:
@@ -70,6 +71,11 @@ private:
 
 	// A helper for generatePalettes() which has no reason to be called outside
 	void generatePalette(int r, int g, int b, int shift, int steps);
+
+	wxRadioButton* alpha_transparent_ = nullptr;
+	wxRadioButton* alpha_opaque_ = nullptr;
+	void updateAlphaControls();
+	void changeAlpha(uint8_t alpha);
 
 	// Events
 	void onPalCanvasMouseEvent(wxMouseEvent& e);

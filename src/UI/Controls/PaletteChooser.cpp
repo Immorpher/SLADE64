@@ -184,9 +184,10 @@ void PaletteChooser::updateArchivePalettes(Archive* archive, ArchiveEntry* entry
 
 				pals.emplace_back();
 				pals.back().name = pal_entry->name();
+				pals.back().palette.setDoom64Alpha(true);
 				for (int i = 0; i < 256; i++)
 					pals.back().palette.setColour(
-						i, ColRGBA(img.palette[i][0], img.palette[i][1], img.palette[i][2], 255));
+						i, ColRGBA(img.palette[i][0], img.palette[i][1], img.palette[i][2], img.palette[i][3]));
 			}
 		}
 	}
