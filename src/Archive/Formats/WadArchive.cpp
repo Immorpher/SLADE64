@@ -33,6 +33,7 @@
 #include "WadArchive.h"
 #include "General/Misc.h"
 #include "General/UI.h"
+#include "Graphics/N64Gfx.h"
 #include "Utility/StringUtils.h"
 #include "Utility/Tokenizer.h"
 #include "WadJArchive.h"
@@ -95,6 +96,71 @@ vector<SpecialNS> special_namespaces = {
 	{ "hires", "hi" },    { "colormaps", "c" }, { "acs", "a" },
 	{ "voices", "v" },    { "voxels", "vx" },   { "sounds", "ds" }, // Jaguar Doom and Doom 64 use it
 };
+// Resolve external sprite palettes using the final directory order. Restrict
+// repairs to the sprite namespace and exact PALxxxx0 names; never guess a
+// variant when the base palette is missing.
+vector<unsigned> spritePaletteRepairs(WadArchive& wad)
+{
+	vector<unsigned> repairs(wad.numEntries(), 0);
+	for (unsigned i = 0; i < wad.numEntries(); ++i)
+	{
+		auto* entry = wad.entryAt(i);
+		if (wad.detectNamespace(i) != "sprites" || entry->size() < 16)
+			continue;
+		const auto& name = entry->upperName();
+		if (name.size() < 6 || name.compare(0, 3, "PAL") == 0)
+			continue;
+		const auto* data = entry->rawData();
+		if (n64gfx::detect(data, entry->size()) != n64gfx::Kind::Sprite8Ext)
+			continue;
+		const unsigned old = n64gfx::detail::be16(data, 4);
+		if (!(old & 1))
+			continue;
+		const string base = "PAL" + name.substr(0, 4) + "0";
+		unsigned distance = 0;
+		for (unsigned j = i; j > 0; --j)
+		{
+			auto* pal = wad.entryAt(j - 1);
+			if (pal->upperName() == base && wad.detectNamespace(j - 1) == "sprites"
+				&& n64gfx::detect(pal->rawData(), pal->size()) == n64gfx::Kind::Palette)
+			{
+				distance = i - (j - 1);
+				break;
+			}
+		}
+		if (!distance || distance > 0x7FFF)
+		{
+			log::warning("Cannot repair external palette reference for {}: missing or distant {}", name, base);
+			continue;
+		}
+		const unsigned ref = distance * 2 + 1;
+		if (ref != old)
+			repairs[i] = ref;
+	}
+	return repairs;
+}
+
+// Serialize the repaired field without modifying entries for non-updating writes.
+template<typename Writer>
+void writeSpriteLump(ArchiveEntry* entry, unsigned ref, bool update, Writer write)
+{
+	const auto* data = entry->rawData();
+	if (!ref)
+	{
+		if (entry->size())
+			write(data, entry->size());
+		return;
+	}
+	const uint8_t bytes[] = { uint8_t(ref >> 8), uint8_t(ref & 0xFF) };
+	write(data, 4);
+	write(bytes, 2);
+	write(data + 6, entry->size() - 6);
+	if (update)
+	{
+		entry->data()[4] = bytes[0];
+		entry->data()[5] = bytes[1];
+	}
+}
 } // namespace
 
 
@@ -535,6 +601,9 @@ bool WadArchive::write(MemChunk& mc, bool update)
 		return false;
 	}
 
+	updateNamespaces();
+	const auto palette_repairs = spritePaletteRepairs(*this);
+
 	// Determine directory offset & individual lump offsets
 	uint32_t      dir_offset = 12;
 	ArchiveEntry* entry;
@@ -569,7 +638,8 @@ bool WadArchive::write(MemChunk& mc, bool update)
 	for (uint32_t l = 0; l < num_lumps; l++)
 	{
 		entry = entryAt(l);
-		mc.write(entry->rawData(), entry->size());
+		writeSpriteLump(entry, palette_repairs[l], update,
+			[&mc](const void* data, unsigned size) { mc.write(data, size); });
 	}
 
 	// Write the directory
@@ -619,6 +689,9 @@ bool WadArchive::write(string_view filename, bool update)
 		return false;
 	}
 
+	updateNamespaces();
+	const auto palette_repairs = spritePaletteRepairs(*this);
+
 	// Determine directory offset & individual lump offsets
 	uint32_t      dir_offset = 12;
 	ArchiveEntry* entry;
@@ -644,10 +717,8 @@ bool WadArchive::write(string_view filename, bool update)
 	for (uint32_t l = 0; l < num_lumps; l++)
 	{
 		entry = entryAt(l);
-		if (entry->size())
-		{
-			file.Write(entry->rawData(), entry->size());
-		}
+		writeSpriteLump(entry, palette_repairs[l], update,
+			[&file](const void* data, unsigned size) { file.Write(data, size); });
 	}
 
 	// Write the directory
