@@ -35,6 +35,7 @@
 #include "Archive/ArchiveEntry.h"
 #include "General/Misc.h"
 #include "Graphics/GameFormats.h"
+#include "Graphics/N64Gfx.h"
 #include "SImage/SIFormat.h"
 #include "Utility/Memory.h"
 
@@ -520,6 +521,10 @@ Vec2i gfx::calculateOffsets(int width, int height, OffsetType type)
 // -----------------------------------------------------------------------------
 std::optional<Vec2i> gfx::getImageOffsets(MemChunk& img_data)
 {
+	// Doom 64 sprites store signed big-endian offsets at bytes 6 and 8.
+	if (n64gfx::isSprite(n64gfx::detect(img_data.data(), img_data.size())))
+		return Vec2i(int16_t(img_data.readB16(6)), int16_t(img_data.readB16(8)));
+
 	// Detect image format if any
 	auto* format = SIFormat::determineFormat(img_data);
 
@@ -558,6 +563,23 @@ std::optional<Vec2i> gfx::getImageOffsets(MemChunk& img_data)
 // -----------------------------------------------------------------------------
 bool gfx::setImageOffsets(MemChunk& img_data, int xoff, int yoff)
 {
+	// Update only the Doom 64 sprite offsets, preserving palette references and pixels.
+	if (n64gfx::isSprite(n64gfx::detect(img_data.data(), img_data.size())))
+	{
+		if (xoff < -32768 || xoff > 32767 || yoff < -32768 || yoff > 32767)
+			return false;
+		if (int16_t(img_data.readB16(6)) == xoff && int16_t(img_data.readB16(8)) == yoff)
+			return false;
+
+		const auto x = uint16_t(xoff);
+		const auto y = uint16_t(yoff);
+		img_data[6] = uint8_t(x >> 8);
+		img_data[7] = uint8_t(x);
+		img_data[8] = uint8_t(y >> 8);
+		img_data[9] = uint8_t(y);
+		return true;
+	}
+
 	// Detect image format if any
 	auto* format = SIFormat::determineFormat(img_data);
 
